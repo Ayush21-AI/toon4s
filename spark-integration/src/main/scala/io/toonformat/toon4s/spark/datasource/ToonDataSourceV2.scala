@@ -445,7 +445,8 @@ private[datasource] object StagedMove {
    *
    * Spark sends a message for each task attempt that it committed. The staging directory can also
    * hold files of attempts that died or lost to another one; no message names those, so they are
-   * never moved.
+   * never moved. A file keeps its name, which `ToonDataWriter.nextFilePath` makes unique across
+   * attempts and applications.
    *
    * @param staged
    *   the names of the regular files in the staging directory
@@ -495,7 +496,7 @@ final private[datasource] class ToonDataWriterFactory(
     val jobPath = new Path(new Path(outputPath, "_temporary"), queryId)
     val fs = jobPath.getFileSystem(conf.value)
     fs.mkdirs(jobPath)
-    new ToonDataWriter(fs, jobPath, partitionId, taskId, key, maxRowsPerFile, schema)
+    new ToonDataWriter(fs, jobPath, queryId, partitionId, taskId, key, maxRowsPerFile, schema)
   }
 
 }
@@ -506,6 +507,7 @@ final private[datasource] case class ToonWriterCommitMessage(files: Array[String
 final private[datasource] class ToonDataWriter(
     fs: FileSystem,
     jobPath: Path,
+    queryId: String,
     partitionId: Int,
     taskId: Long,
     key: String,
@@ -566,8 +568,12 @@ final private[datasource] class ToonDataWriter(
     }
   }
 
+  // `StagedMove.plan` keeps this name in the output, so it must be unique there. The task id keeps
+  // the attempts of one partition apart. It starts at 0 again in every application, so the query id
+  // keeps the applications apart.
   private def nextFilePath(): Path = {
-    new Path(jobPath, s"${ToonDataSourceV2.WriterFilePrefix}$partitionId-$taskId-$chunkIndex.toon")
+    val prefix = ToonDataSourceV2.WriterFilePrefix
+    new Path(jobPath, s"$prefix$partitionId-$taskId-$queryId-$chunkIndex.toon")
   }
 
 }

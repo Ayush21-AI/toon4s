@@ -68,6 +68,7 @@ class ToonDataSourceV2CommitTest extends FunSuite {
       // three
       attempt(output, "query", partition = 3, taskId = 100)(1, 2)
       val winner = attempt(output, "query", partition = 3, taskId = 101)(1, 2, 3).commit()
+      assertEquals(files(staging(output, "query")).size, 5, "the attempts share no file")
       attempt(output, "other", partition = 0, taskId = 7)(9)
 
       write(output, "query").commit(Array(winner))
@@ -89,6 +90,19 @@ class ToonDataSourceV2CommitTest extends FunSuite {
       write(output, "query").commit(messages)
 
       assertEquals(documents(output), List(1, 2, 3).map(document))
+    }
+  }
+
+  test("an append from another application keeps the files of the first one") {
+    withOutput { output =>
+      // partition and task ids start at 0 again in every application, only the query id differs
+      Seq("first" -> 1, "second" -> 2).foreach {
+        case (queryId, id) =>
+          val message = attempt(output, queryId, partition = 0, taskId = 0)(id).commit()
+          write(output, queryId).commit(Array(message))
+      }
+
+      assertEquals(documents(output), List(1, 2).map(document))
     }
   }
 
