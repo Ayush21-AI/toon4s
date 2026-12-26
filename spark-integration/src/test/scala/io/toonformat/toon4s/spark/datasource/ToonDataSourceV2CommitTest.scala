@@ -10,7 +10,7 @@ import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{FileStatus, Path, RawLocalFileSystem}
 import org.apache.hadoop.fs.permission.FsPermission
 import org.apache.spark.sql.catalyst.InternalRow
-import org.apache.spark.sql.connector.write.WriterCommitMessage
+import org.apache.spark.sql.connector.write.{DataWriter, WriterCommitMessage}
 import org.apache.spark.sql.types.{IntegerType, StructField, StructType}
 import org.apache.spark.util.SerializableConfiguration
 
@@ -36,20 +36,24 @@ class ToonDataSourceV2CommitTest extends FunSuite {
   // One task attempt that has written its rows, one file each, and has not committed yet
   private def attempt(output: JPath, queryId: String, partition: Int, taskId: Long)(
       ids: Int*
-  ): ToonDataWriter = {
+  ): DataWriter[InternalRow] = {
     val serializableConf = new SerializableConfiguration(conf)
     val writer =
       new ToonDataWriterFactory(output.toUri.toString, queryId, "rows", 1, schema, serializableConf)
         .createWriter(partition, taskId)
-        .asInstanceOf[ToonDataWriter]
     ids.foreach(id => writer.write(InternalRow(id)))
     writer
   }
 
-  private def files(dir: JPath): List[JPath] =
+  private def entries(dir: JPath): List[JPath] =
     if (!Files.exists(dir)) Nil
-    else
-      Using.resource(Files.list(dir))(_.iterator().asScala.filter(Files.isRegularFile(_)).toList)
+    else Using.resource(Files.list(dir))(_.iterator().asScala.toList)
+
+  private def files(dir: JPath): List[JPath] = entries(dir).filter(Files.isRegularFile(_))
+
+  // All that the commit left in the output, directories too
+  private def published(output: JPath): List[String] =
+    entries(output).map(_.getFileName.toString).filterNot(_ == "_temporary")
 
   private def documents(dir: JPath): List[String] = files(dir).map(Files.readString(_)).sorted
 
@@ -91,11 +95,11 @@ class ToonDataSourceV2CommitTest extends FunSuite {
   test("a commit without files adds nothing to the output") {
     withOutput { output =>
       write(output, "never-staged").commit(Array.empty)
-      assertEquals(files(output), Nil)
+      assertEquals(published(output), Nil)
 
       attempt(output, "query", partition = 0, taskId = 0)(1)
       write(output, "query").commit(Array.empty)
-      assertEquals(files(output), Nil)
+      assertEquals(published(output), Nil)
       assert(!Files.exists(staging(output, "query")), "the staging directory is removed")
     }
   }
@@ -114,7 +118,7 @@ class ToonDataSourceV2CommitTest extends FunSuite {
         }
 
         assert(failure.getMessage.contains(reason), failure.getMessage)
-        assertEquals(files(output), Nil)
+        assertEquals(published(output), Nil)
       }
     }
 
@@ -139,9 +143,21 @@ class ToonDataSourceV2CommitTest extends FunSuite {
     message(files(staging(output, "query")): _*)
   )
 
-  rejects("a listed file is missing", "is missing")(output =>
+  rejects("a listed file is missing", "is missing or not a regular file")(output =>
     message(staging(output, "query").resolve("part-1-1-0.toon"))
   )
+
+  rejects("a directory took the place of a listed file", "is missing or not a regular file") {
+    output =>
+      val before = files(staging(output, "query"))
+      val committed = attempt(output, "query", partition = 1, taskId = 1)(2).commit()
+      files(staging(output, "query")).diff(before).foreach { file =>
+        Files.delete(file)
+        Files.createDirectory(file)
+        Files.writeString(file.resolve("orphan.toon"), document(2))
+      }
+      committed
+  }
 
 }
 

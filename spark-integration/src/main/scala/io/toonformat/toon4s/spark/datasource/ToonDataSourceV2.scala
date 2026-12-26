@@ -404,7 +404,8 @@ final private[datasource] class ToonBatchWrite(
     val moveResult = Try {
       // Without a staging directory nothing is staged, so a file that a message names is missing
       val staged =
-        if (fs.exists(tempPath)) fs.listStatus(tempPath).map(_.getPath.getName).toSet
+        if (fs.exists(tempPath))
+          fs.listStatus(tempPath).filter(_.isFile).map(_.getPath.getName).toSet
         else Set.empty[String]
       StagedMove
         .plan(messages.toVector, tempPath, staged, finalPath)
@@ -447,7 +448,7 @@ private[datasource] object StagedMove {
    * never moved.
    *
    * @param staged
-   *   the names of the files in the staging directory
+   *   the names of the regular files in the staging directory
    */
   def plan(
       messages: Vector[WriterCommitMessage],
@@ -468,7 +469,8 @@ private[datasource] object StagedMove {
       files.find(_.getParent != staging).map(f => s"$f is not in the staging directory $staging")
     // Files of one directory have different names, so only a repeated file can share a destination
     def listedTwice = files.diff(files.distinct).headOption.map(f => s"$f is listed twice")
-    def missing = files.find(f => !staged(f.getName)).map(f => s"$f is missing")
+    def missing =
+      files.find(f => !staged(f.getName)).map(f => s"$f is missing or not a regular file")
 
     unknownMessage
       .orElse(outsideStaging)
